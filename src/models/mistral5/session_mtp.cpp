@@ -180,6 +180,15 @@ void Session::draft_chain(int n, int64_t keys) {
         // map (as sample_greedy_top_prob leaves it), else its log probability (as row_logprobs)
         const Mx8& head = m_.draft_head();
         float* lp = ds_.lp + (size_t) j * bk::kLogprobStride;
+        if (head.is_exl3()) {
+            mx8(w, head, w.hn, 1, ds_.logits);
+            bk::SamplerParams exl3_greedy;
+            exl3_greedy.greedy = true;
+            exl3_greedy.temperature = 0.f;
+            bk::sample_tokens(ds_.logits, 1, (int) head.rows, nullptr, 0, exl3_greedy, ds_.io + kMaxDrafts + 1 + j, stream_);
+            bk::row_logprobs(ds_.logits, 1, (int) head.rows, ds_.io + kMaxDrafts + 1 + j, 0, lp, ds_.lp_scr, stream_);
+            continue;
+        }
         bk::native_quantize_q8_1(w.hn, w.xq, E, 1, stream_);
         bk::mx_screen_top1(m_.head_screen(), head.w, w.xq, E, head.rows, m_.draft_map(), ds_.screen, ds_.io + kMaxDrafts + 1 + j,
                            m_.draft_map() ? lp : nullptr, m_.draft_map() ? nullptr : lp, stream_);

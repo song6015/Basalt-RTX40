@@ -411,4 +411,36 @@ void exl3_down_rows(Exl3Isa isa, const NativeFmt& f, const uint8_t* blob, const 
         down_group(isa, f, blob, h + t0, std::min(nt - t0, kExl3MaxTokens), out + t0, r0, r1);
 }
 
+void exl3_gateless_up_down(Exl3Isa isa, int gu_type, int d_type, const uint8_t* blob, const float* const* x, int nt,
+                           int n_in, int n_out, float cap, float* const* out) {
+    if (nt <= 0 || n_in <= 0 || n_out <= 0 || nt > kExl3MaxTokens) return;
+    const size_t up_bytes = exl3_matrix_bytes(gu_type, n_in, n_out);
+    const size_t down_bytes = exl3_matrix_bytes(d_type, n_out, n_in);
+    const uint8_t* vec = blob + up_bytes + down_bytes;
+    const uint8_t* suh_u = vec;
+    const uint8_t* svh_u = suh_u + 2 * n_in;
+    const uint8_t* suh_d = svh_u + 2 * n_out;
+    const uint8_t* svh_d = suh_d + 2 * n_out;
+    Scratch& s = scratch();
+    const Exl3Act* ap[kExl3MaxTokens];
+    float* mid[kExl3MaxTokens];
+    for (int t = 0; t < nt; ++t) {
+        exl3_prep(isa, x[t], suh_u, n_in, s.a[t]);
+        ap[t] = &s.a[t];
+        mid[t] = s.v[0][t];
+    }
+    exl3_rows(isa, gu_type, blob, n_in, ap, nt, mid, 0, n_out);
+    for (int t = 0; t < nt; ++t) {
+        exl3_finish(isa, mid[t], svh_u, 0, n_out);
+        for (int r = 0; r < n_out; ++r) {
+            const float u = mid[t][r];
+            const float y = cap > 0.f ? cap * std::tanh(u / cap) : u;
+            mid[t][r] = y > 0.f ? y * y : 0.f;
+        }
+    }
+    for (int t = 0; t < nt; ++t) exl3_prep(isa, mid[t], suh_d, n_out, s.a[t]);
+    exl3_rows(isa, d_type, blob + up_bytes, n_out, ap, nt, out, 0, n_in);
+    for (int t = 0; t < nt; ++t) exl3_finish(isa, out[t], svh_d, 0, n_in);
+}
+
 }  // namespace basalt::kernels::cpu

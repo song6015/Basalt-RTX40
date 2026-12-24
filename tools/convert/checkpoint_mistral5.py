@@ -46,6 +46,8 @@ from model_file import TENSOR_ALIGN, Stream  # noqa: E402
 ARCH = "mistral5"
 MXFP4, MXFP8 = 39, 46
 TYPE_ID = {"F32": 0, "BF16": 30, "MXFP4": 39, "MXFP8": 46}
+for _k2 in (*range(2, 17, 2), 3, 5, 7):
+    TYPE_ID[f"EXL3_K{_k2}"] = 160 + _k2
 EXPERTS_PER_JOB = 16
 ROWS_PER_JOB = 2048
 N_SPECIAL = 1000
@@ -362,6 +364,10 @@ class Plan:
     # ---- bytes
     @staticmethod
     def type_bytes(type_name, shape):
+        if type_name.startswith("EXL3_K"):
+            k2 = int(type_name[6:])
+            r, c = shape
+            return (r * c * k2) // 16 + 2 * (r + c)
         n = int(np.prod(shape))
         return {"F32": 4 * n, "BF16": 2 * n, "MXFP8": n // 128 * 132}[type_name]
 
@@ -594,28 +600,46 @@ def build(a, Job, fingerprint, die) -> None:
     out = pathlib.Path(a.out)
     if out.exists() and not a.force:
         die(f"{out} exists (use --force to overwrite)")
-    vision = not a.no_vision
+    exl = getattr(a, "exl3", None)
     try:
-        ck = Checkpoint(a.checkpoint)
+        if exl:
+            import mistral5_exl3 as adapter
+            ck = adapter.Checkpoint(exl, a.tokenizer_from)
+            worker = adapter.job
+        else:
+            ck = Checkpoint(a.checkpoint)
+            worker = _job
+        vision = not a.no_vision and "vision_encoder" in ck.params and (not exl or "vision_encoder.patch_conv.weight" in ck.t)
         g = Geometry(ck.params)
-        plan = Plan(ck, g, vision)
-        experts = Experts(ck, g)
-        name = a.name or "Mistral-5-Nano-Preview MXFP4"
-        kv = model_kv(ck, g, name, vision)
+        plan = (adapter.Plan if exl else Plan)(ck, g, vision)
+        experts = (adapter.Experts if exl else Experts)(ck, g)
+        name = a.name or ("Mistral-5-Nano-Preview EXL3" if exl else "Mistral-5-Nano-Preview MXFP4")
+        base = ck.base if exl else None
+        if base:
+            kv = ck.kv
+            kv[ARCH + ".nextn_predict_layers"] = int(bool(g.mtp))
+            kv[ARCH + ".nextn_depth"] = 5 if g.mtp else 0
+        else:
+            kv = model_kv(ck, g, name, vision)
     except S.ConvertError as e:
         die(str(e))
     partial, w = S.stage_pack(out)
     job = Job(w)
     ok = False
     try:
+        print("writing sections:", flush=True)
         with tempfile.TemporaryDirectory() as tmp, drain_on_convert_error(multiprocessing.Pool(a.workers)) as pool:
-            tokenizer.extract_metadata(kv, pathlib.Path(tmp))
-            print("writing sections:", flush=True)
-            for p in sorted(q for q in (pathlib.Path(tmp) / "tokenizer").iterdir() if q.is_file()):
-                job.file(f"tokenizer/{p.name}", p)
+            if base:
+                for section in base.names():
+                    if section.startswith("tokenizer/"):
+                        job.bytes(section, base.read(section))
+            else:
+                tokenizer.extract_metadata(kv, pathlib.Path(tmp))
+                for p in sorted(q for q in (pathlib.Path(tmp) / "tokenizer").iterdir() if q.is_file()):
+                    job.file(f"tokenizer/{p.name}", p)
 
             def expert_chunks():
-                for blob in S.bounded_imap(pool, _job, experts.jobs(), 8):
+                for blob in S.bounded_imap(pool, worker, experts.jobs(), 8):
                     if isinstance(blob, str):
                         raise S.ConvertError(blob)
                     yield blob
@@ -627,7 +651,7 @@ def build(a, Job, fingerprint, die) -> None:
                 nbytes = Plan.type_bytes(type_name, shape)
                 if isinstance(fn, tuple):
                     def mx_chunks(spec=fn, tname=name_):
-                        for blob in S.bounded_imap(pool, _job, plan.mx_jobs(spec), 8):
+                        for blob in S.bounded_imap(pool, worker, plan.mx_jobs(spec), 8):
                             if isinstance(blob, str):
                                 raise S.ConvertError(f"{tname}: {blob}")
                             yield blob
@@ -654,7 +678,7 @@ def build(a, Job, fingerprint, die) -> None:
                 "tensors": tens,
                 "license": {"name": "Mistral 5 Ecosystem Open-Weight License"},
                 "params": ck.params,
-                "checkpoint": {
+                "checkpoint": {"dir": pathlib.Path(exl).name} if exl else {
                     "dir": pathlib.Path(a.checkpoint).name,
                     "params_sha256": hashlib.sha256((ck.dir / "params.json").read_bytes()).hexdigest(),
                     "tekken_sha256": hashlib.sha256((ck.dir / "tekken.json").read_bytes()).hexdigest(),
@@ -663,6 +687,8 @@ def build(a, Job, fingerprint, die) -> None:
                     "mxfp8_own": "BF16 rounded once to E4M3 under the smallest power-of-two block-32 scale",
                 },
             }
+            if exl:
+                meta.update(source=str(exl), exl3_codebook="mul1", expert_rate_counts=experts.counts)
             job.bytes("meta", json.dumps(meta, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
         w.close()
         ok = True

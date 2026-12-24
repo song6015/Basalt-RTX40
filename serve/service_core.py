@@ -5,6 +5,7 @@ import collections
 import threading
 import time
 
+from serve.engine.flags import flag_value
 from serve.engine.mock import Engine
 from serve.frontend import ChatTemplate
 from serve.prompt import CTX_SLACK
@@ -307,7 +308,19 @@ class ServiceCore:
         path = getattr(self.engine, "model_path", None)
         if isinstance(path, str) and path:
             names.append(path.replace("\\", "/").rsplit("/", 1)[-1])
-        return names
+        return names + self.ablation_aliases()
+
+    def ablation_aliases(self) -> list[str]:
+        if self.ablation_mode() is None:
+            return []
+        return [self.model + "-ablit", self.model + "-abliterated"]
+
+    def ablation_mode(self) -> str | None:
+        """Read the same options used to launch or restart this engine."""
+        spawn = getattr(self.engine, "spawn", None)
+        if not spawn or not flag_value(spawn[1], "--ablate"):
+            return None
+        return flag_value(spawn[1], "--ablate-mode") or "request"
 
     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "basalt",
                  vision: Vision | None = None, sampling_defaults: dict | None = None,

@@ -20,6 +20,10 @@ namespace basalt::kernels {
 
 /// Types 160 + 2 K (cpu::exl3_supported) at widths that are whole 128-value blocks.
 bool exl3_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) noexcept;
+/// Gateless two-matrix EXL3 layout used by Mistral 5: [up | down | suh_u svh_u suh_d svh_d].
+bool exl3_expert_gateless_supported(int gu_type, int d_type, int64_t n_in, int64_t n_out) noexcept;
+NativeExpertLayout exl3_expert_gateless_layout(int gu_type, int d_type, int64_t n_in, int64_t n_out);
+size_t exl3_expert_gateless_scratch_bytes(int64_t cap_entries, int64_t n_in, int64_t n_out);
 /// The layout of an EXL3 expert blob.
 NativeExpertLayout exl3_expert_layout(int gu_type, int d_type, int64_t n_embd, int64_t n_ff);
 /// Bytes of scratch `exl3_expert_grouped` needs for `cap_entries` entries.
@@ -54,6 +58,15 @@ void exl3_expert_grouped_v8(int64_t n_embd, int64_t n_ff, const unsigned long lo
                             int64_t cap_entries, const float* x, void* scratch, float* out, void* stream,
                             float swiglu_limit = 0.f);
 
+/// Multi-rate grouped gateless dispatch for `[up | down | suh_u svh_u suh_d svh_d]` blobs.
+void exl3_expert_grouped_gateless_v8(int64_t n_in, int64_t n_out, const unsigned long long* grp_ptr,
+                                     const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst,
+                                     const int32_t* ent_tok, const uint32_t* grp_vec_off,
+                                     const uint32_t* grp_down_off, const int32_t* gu_grp_idx,
+                                     const Exl3RateBucket* gu_buckets, int n_gu_buckets, const int32_t* d_grp_idx,
+                                     const Exl3RateBucket* d_buckets, int n_d_buckets, int64_t cap_entries,
+                                     const float* x, void* scratch, float* out, void* stream, float relu2_cap);
+
 /// Per-expert device descriptor for CUDA-graph-compatible v8 PAIR1 grouped dispatch (`exl3_expert_grouped_v8_dev`).
 struct Exl3ExpertDesc {
     uint32_t vec_off = 0;    ///< byte offset of [suh/svh] vectors inside expert blob
@@ -77,6 +90,25 @@ void exl3_expert_grouped_v8_dev(int64_t n_embd, int64_t n_ff, const Exl3ExpertDe
                                 void* scratch, float* out, void* stream, int64_t grid_groups = 0,
                                 float swiglu_limit = 0.f);
 
+/// Device descriptor for CUDA-graph-compatible v8 gateless EXL3 (`mul1`) grouped dispatch.
+struct Exl3GatelessDesc {
+    uint32_t vec_off = 0;    ///< byte offset of [suh_u, svh_u, suh_d, svh_d] inside expert blob
+    uint32_t down_off = 0;   ///< byte offset of down matrix inside expert blob
+    uint16_t up_k2 = 0;      ///< EXL3 mul1 k2 (2 * bpw) for up matrix
+    uint16_t down_k2 = 0;    ///< EXL3 mul1 k2 (2 * bpw) for down matrix
+};
+
+/// Build one `Exl3GatelessDesc` for a gateless EXL3 `(gu_type, d_type)` expert at geometry `(n_in, n_out)`.
+Exl3GatelessDesc exl3_gateless_desc(int gu_type, int d_type, int64_t n_in, int64_t n_out);
+
+/// Compacted single-dispatch gateless v8 grouped call using `moe_plan` and per-expert `Exl3GatelessDesc`.
+void exl3_expert_grouped_gateless_v8_dev(int64_t n_in, int64_t n_out, const Exl3GatelessDesc* expert_descs,
+                                         const int32_t* ent_expert_ids, const unsigned long long* grp_ptr,
+                                         const int32_t* grp_start, const int32_t* n_groups, const int32_t* ent_dst,
+                                         const int32_t* ent_tok, int64_t cap_groups, int64_t cap_entries, const float* x,
+                                         void* scratch, float* out, void* stream, int64_t grid_groups = 0,
+                                         float relu2_cap = 0.f);
+
 /// One expert blob's gate and up in the original basis as fp16, interleaved as the prompt path reads them: row 2r =
 /// gate row r, row 2r+1 = up row r, n_embd values each.
 void exl3_dequant_gu_f16(const NativeExpertLayout& L, const void* blob, uint16_t* dst, void* stream);
@@ -88,5 +120,39 @@ void exl3_dequant_gu_f16_multi(const NativeExpertLayout& L, const void* const* b
                                void* stream);
 void exl3_dequant_down_f16_multi(const NativeExpertLayout& L, const void* const* blobs, uint16_t* const* dst, int n,
                                  void* stream);
+/// Dequantize one arbitrary EXL3 mul1 matrix per blob to row-major FP16 [n_out, n_in].  `mat_off`, `suh_off`, and
+/// `svh_off` are byte offsets relative to each blob and allow the gateless four-vector layout to be used directly.
+void exl3_dequant_mat_f16_multi(int type, int64_t n_in, int64_t n_out, size_t mat_off, size_t suh_off, size_t svh_off,
+                               const void* const* blobs, uint16_t* const* dst, int n, void* stream);
+
+/// Dequantize a single EXL3 mul1 matrix (`[n_out/16][n_in/16][4*k2]`, separate suh/svh pointers) to row-major FP16.
+void exl3_dequant_slice_f16(int type, int64_t n_in, int64_t n_out, const void* trellis, const void* suh, const void* svh,
+                            uint16_t* dst, void* stream);
+
+/// One output-row slice of a dense EXL3 projection (up to 4 slices sharing input `x`, e.g. fused QKV+gate).
+struct Exl3DenseSlice {
+    const void* trellis = nullptr;   ///< [n_out/16][n_in/16][4*k2] uint32 (16-byte aligned)
+    const void* suh = nullptr;       ///< fp16 [n_in]
+    const void* svh = nullptr;       ///< fp16 [n_out]
+    int type = 0;                    ///< EXL3 mul1 type (160 + k2)
+    int n_out = 0;                   ///< slice output rows (multiple of 128)
+};
+
+/// Scratch bytes needed by `exl3_dense_gemv` for at most `max_ncols` (clamped at 8) columns and `max_slices` slices.
+size_t exl3_dense_scratch_bytes(int64_t n_in, int64_t n_out_total, int max_ncols = 8, int max_slices = 4);
+
+/// Dense EXL3 decode GEMV over 1..4 slices sharing `x [ncols, n_in]` into `y [ncols, ld_out]` (row-major).
+void exl3_dense_gemv(int n_in, int n_slices, const Exl3DenseSlice* slices, const float* x, float* y, int ld_out,
+                     int ncols, void* scratch, void* stream);
+
+/// Dequantize `row_ids[0..n_rows)` of an EXL3 mul1 matrix into MXFP8 rows (type 46, 132 B per 128 cols).
+/// When `tmp_f16 != nullptr`, processes `chunk_rows` rows at a time (fast for bulk startup gather);
+/// when `tmp_f16 == nullptr`, decodes only requested 128-row blocks in-place (zero temp memory, ideal for small dynamic updates).
+void exl3_dequant_rows_to_mx8(int type, const void* trellis, const void* suh, const void* svh, int64_t n_in,
+                              int64_t n_out, const int32_t* row_ids, int64_t n_rows, uint8_t* dst_mx8,
+                              uint16_t* tmp_f16, int64_t chunk_rows, void* stream);
+
+/// Elementwise FP32 -> IEEE FP16 conversion (row-major prompt activations).
+void exl3_f32_to_f16(const float* src, uint16_t* dst, int64_t n, void* stream);
 
 }  // namespace basalt::kernels

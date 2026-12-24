@@ -83,6 +83,8 @@ class RawRoutes:
                     temp = 1.0 if t is None else float(t)
                     s["dynatemp_min"] = max(0.0, temp - float(dr))
                     s["dynatemp_max"] = max(0.0, temp + float(dr))
+        if isinstance(g("experimental_speed_projection"), bool):
+            s["experimental_speed_projection"] = g("experimental_speed_projection")
         lo, hi = s.get("dynatemp_min"), s.get("dynatemp_max")
         if _num(lo) and _num(hi) and float(lo) > float(hi):
             raise ValueError("dynatemp_min must not exceed dynatemp_max")

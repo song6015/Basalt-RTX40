@@ -794,6 +794,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self.svc is None:
                     self._unknown_model(path, requested)
                     return
+                mode = self.svc.ablation_mode()
+                if mode is not None:
+                    opt_in = any(req.get(k) is True for k in ("ablate", "crucible_ablate", "experimental_speed_projection"))
+                    req["experimental_speed_projection"] = mode == "all" or requested in self.svc.ablation_aliases() or opt_in
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
                     self.svc.monitor.begin(path, req)
                 self.svc.request_ctx.path = path

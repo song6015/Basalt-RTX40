@@ -5,6 +5,7 @@
 
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/pooled_kv.hpp"
+#include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/model/batch_driver.hpp"
 #include "basalt/model/memory_plan.hpp"
@@ -27,17 +28,20 @@ static_assert(kSoloRows <= 32);
 
 constexpr int64_t kDefaultContext = 32768;
 constexpr int kMaxSecondCards = 5;   // --gpu-mode peer: the experts' blocks of layers on up to five cards beside the main one
-/// MTP drafts after an anchor at most (the pack's depth caps it).
-constexpr int kMaxDrafts = 3;
+/// MTP drafts after an anchor at most.
+constexpr int kMaxDrafts = 6;
 // a subset draft head's spare rows (spec::DraftCtx), of which a prompt may take kDraftCtxPromptRows; the target's picks
 // are given rows kDraftCtxMin at a time
 constexpr int64_t kDraftCtxRows = 512, kDraftCtxPromptRows = 384, kDraftCtxMin = 4;
 
-/// An MXFP8 matrix (type 46) [rows][K] on the card.
+/// An MXFP8 matrix (type 46) or 1..4 native EXL3 slices [rows][K] on the card.
 struct Mx8 {
     const uint8_t* w = nullptr;
     int64_t rows = 0, K = 0;
     bool paired = false;
+    int exl3_n = 0;
+    basalt::kernels::Exl3DenseSlice exl3[4] = {};
+    bool is_exl3() const { return exl3_n > 0; }
 };
 /// A BF16 matrix [rows][K] on the card.
 struct Bf16 {
@@ -67,6 +71,9 @@ struct MoeWeights {
 };
 struct BlockWeights {
     Block b;
+    const float* basis = nullptr;
+    const float* strengths = nullptr;
+    int rank = 0;
     int state = -1;   ///< the DeltaProduct's state index, or the sparse attention's cache index
     const float *attn_norm = nullptr, *ffn_norm = nullptr;
     Ports attn, ffn;
@@ -100,6 +107,12 @@ public:
     int64_t context() const override { return ctx_; }
     model::PeerHooks* peer() const override;
 
+    struct Rates {
+        std::vector<basalt::kernels::Exl3RateBucket> up, down;
+        const int32_t* table = nullptr;   // device [n_groups | up indices | down indices | vec offsets | down offsets]
+        const basalt::kernels::Exl3GatelessDesc* descs = nullptr;   // device [n_expert] descriptors for compacted decode
+    };
+    const Rates& rates(int l) const { return rates_[(size_t) l]; }
     const Pack& pack() const { return pack_; }
     const Geometry& geo() const { return pack_.geo; }
     const std::vector<BlockWeights>& blocks() const { return blocks_; }
@@ -129,6 +142,7 @@ public:
     int stage_experts() const { return stage_experts_; }
     uint64_t stage_slot() const { return stage_slot_; }
     bool experts_off() const;
+    bool has_exl3_dense() const { return has_exl3_dense_; }
     uint64_t weight_bytes() const { return weight_bytes_; }
     ImageEncoder& encoder() const { return vis_; }
     /// The slots a start runs (--max-running): each a session; with more than one, their windows batch.
@@ -187,6 +201,7 @@ private:
     int32_t* dctx_ids_ = nullptr;      // the spare rows' tokens, staged for their gather
     int32_t* dctx_host_ = nullptr;     // page-locked: their copy's source
     std::mutex dctx_mu_;
+    bool has_exl3_dense_ = false;
     float *readout_ = nullptr, *output_norm_ = nullptr;
     uint64_t weight_bytes_ = 0;
     KvFmt kv_ = KvFmt::Fp8;
@@ -195,6 +210,7 @@ private:
     int reserve_mib_ = 0;
     uint64_t prompt_reserve_bytes_ = 0;
     std::unique_ptr<core::ExpertTier> tier_;
+    std::vector<Rates> rates_;
     std::unique_ptr<TierExperts> experts_;
     float* tier_rows_ = nullptr;
     int stage_experts_ = 0;

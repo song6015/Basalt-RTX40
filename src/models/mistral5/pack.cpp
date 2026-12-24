@@ -1,9 +1,12 @@
 // src/models/mistral5/pack.cpp - reads the Mistral 5 pack's meta section.
 #include "models/mistral5/pack.hpp"
+#include "basalt/kernels/cpu/exl3_cpu.hpp"
 
 #include "basalt/model/pack_json.hpp"
 
 #include <sstream>
+#include <algorithm>
+
 
 namespace basalt::models::mistral5 {
 namespace {
@@ -13,23 +16,36 @@ using namespace basalt::model::pack_json;
 
 constexpr int kTypeMxfp4 = 39;
 
+uint64_t expert_blob_bytes(int gu, int dt, int n_in, int n_out) {
+    if (gu == kTypeMxfp4 && dt == kTypeMxfp4)
+        return (uint64_t) n_out * (n_in / 32) * 17 + (uint64_t) n_in * (n_out / 32) * 17;
+    using namespace basalt::kernels::cpu;
+    if (!exl3_supported(gu) || !exl3_supported(dt) || n_in <= 0 || n_out <= 0 ||
+        n_in % kExl3Had || n_out % kExl3Had || n_in > kExl3MaxN || n_out > kExl3MaxN) return 0;
+    return exl3_gateless_blob_bytes(gu, dt, n_in, n_out);
+}
+
 }  // namespace
 
 bool parse_pattern(const std::string& pattern, std::vector<Block>& blocks, int& n_moe, std::string& err) {
     blocks.clear();
     n_moe = 0;
+    int logical_block = 0;
     for (size_t i = 0; i < pattern.size(); ++i) {
         const char c = pattern[i];
         Block b;
         b.layer = (int) i;
         if (c == 'M' || c == '*') {
             b.kind = c == 'M' ? Kind::Gdp : Kind::Sdsa;
+            b.logical_block = logical_block++;
             if (i + 1 < pattern.size() && pattern[i + 1] == 'E') {
                 b.moe = n_moe++;
                 ++i;
             }
         } else if (c == '-') {
             b.kind = Kind::Mlp;
+            if (logical_block == 0) { err = "layer pattern: MLP before its mixer"; return false; }
+            b.logical_block = logical_block - 1;
         } else {
             err = std::string("layer pattern: sublayer ") + std::to_string(i) + " is '" + c + "' (M, *, - or E after a mixer)";
             return false;
@@ -142,29 +158,86 @@ bool open_pack(const std::string& path, Pack& p, std::string& err) {
     p.experts_range = p.file.range("experts");
     std::vector<uint8_t> text;
     if (!p.file.read("experts.layout", text, err)) return false;
-    std::istringstream in(std::string(text.begin(), text.end()));
+    return parse_experts(std::string(text.begin(), text.end()), p, err);
+}
+
+bool parse_experts(const std::string& layout, Pack& p, std::string& err) {
+    const auto& g = p.geo;
+    const int layers = g.n_moe + (g.mtp_layers > 0);
+    const uint64_t size = p.experts_range.bytes;
+    auto fail = [&](const std::string& why) {
+        err = "experts.layout: " + why;
+        return false;
+    };
+    if (!size || g.n_expert <= 0) return fail("empty experts section or geometry");
+    p.experts.assign(layers, {});
+    std::istringstream in(layout);
     std::string line;
-    const int n_layers = g.n_moe + (g.mtp_layers > 0 ? 1 : 0);
-    p.experts.assign((size_t) n_layers, ExpertLayer{});
-    std::vector<bool> seen((size_t) n_layers, false);
+    int version = 0;
     while (std::getline(in, line)) {
+        if (line.rfind("# experts v", 0) == 0) {
+            if (version || !(std::istringstream(line.substr(11)) >> version) || (version != 6 && version != 8))
+                return fail("bad version header");
+        }
         if (line.empty() || line[0] == '#') continue;
-        std::istringstream ls(line);
-        long long l, gu, dt;
-        unsigned long long off, by;
-        if (!(ls >> l >> gu >> dt >> off >> by) || l < 0 || l >= n_layers || seen[(size_t) l] || gu != kTypeMxfp4 ||
-            dt != kTypeMxfp4) {
-            err = "experts.layout: bad line '" + line + "'";
-            return false;
+        std::istringstream row(line);
+        row >> std::ws;
+        if (row.eof()) continue;
+        const bool individual = row.peek() == 'e';
+        int l, gu, dt, up, e = -1;
+        uint64_t off = 0, bytes;
+        if (individual) {
+            row.get();
+            if (version != 8 || !(row >> l >> e >> gu >> dt >> up >> bytes) || e < 0 || e >= g.n_expert || up != gu)
+                return fail("bad expert record " + line);
+        } else if (!version || !(row >> l >> gu >> dt >> off >> bytes) ||
+                   (version == 8 && (!(row >> up) || up != gu)) || (version == 6 && gu != kTypeMxfp4)) {
+            return fail("bad layer record " + line);
         }
-        p.experts[(size_t) l] = {(int) gu, (int) dt, off, by};
-        seen[(size_t) l] = true;
+        const uint64_t expected = expert_blob_bytes(gu, dt, g.n_latent, g.n_ff_exp);
+        if (l < 0 || l >= layers || !expected || !bytes || off > size || !(row >> std::ws).eof())
+            return fail("bad type, index or size " + line);
+        auto& el = p.experts[l];
+        if (!individual) {
+            if (el.blob_bytes) return fail("duplicate layer " + std::to_string(l));
+            el.gu_type = gu;
+            el.d_type = dt;
+            el.offset = off;
+            el.blob_bytes = bytes;
+            continue;
+        }
+        if (bytes != expected) return fail("wrong expert size " + line);
+        if (!el.has_per_expert()) {
+            el.expert_gu_type.resize(g.n_expert);
+            el.expert_up_type.resize(g.n_expert);
+            el.expert_d_type.resize(g.n_expert);
+            el.expert_bytes.resize(g.n_expert);
+            el.expert_off.resize(g.n_expert);
+        }
+        if (el.expert_bytes[e]) return fail("duplicate expert " + line);
+        el.expert_gu_type[e] = el.expert_up_type[e] = gu;
+        el.expert_d_type[e] = dt;
+        el.expert_bytes[e] = bytes;
     }
-    for (int l = 0; l < n_layers; ++l)
-        if (!seen[(size_t) l]) {
-            err = "experts.layout lists no experts for layer " + std::to_string(l);
-            return false;
+    for (auto& el : p.experts) {
+        if (!el.blob_bytes) return fail("missing layer");
+        const uint64_t available = size - el.offset;
+        if (!el.has_per_expert()) {
+            if (el.blob_bytes != expert_blob_bytes(el.gu_type, el.d_type, g.n_latent, g.n_ff_exp) ||
+                el.blob_bytes > available / g.n_expert) return fail("invalid uniform layer size");
+            continue;
         }
+        uint64_t total = 0, widest = 0;
+        for (int e = 0; e < g.n_expert; ++e) {
+            const uint64_t bytes = el.expert_bytes[e];
+            if (!bytes || bytes > available - total || (el.gu_type == kTypeMxfp4) != (el.gu_type_of(e) == kTypeMxfp4))
+                return fail("missing, out-of-bounds or incompatible expert");
+            el.expert_off[e] = total;
+            total += bytes;
+            widest = std::max(widest, bytes);
+        }
+        if (widest != el.blob_bytes) return fail("slot size differs from widest expert");
+    }
     return true;
 }
 

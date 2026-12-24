@@ -117,6 +117,10 @@ From Meta's Muse Glimmer 1.5 NVFP4 release (no --sections-from; tools/convert/ch
                      tensors: its NVFP4 projections as NVFP4_PLANES, the rest BF16, every byte as released. --verify
                      takes the same --drafter DIR and compares every drafter tensor byte for byte
 
+From Mistral 5 Nano EXL3 (text and optional MTP)
+  --exl3 DIR --out MODEL.basalt   keep mul1 routed experts, including per-expert rates, and encode dense projections as MXFP8
+  --tokenizer-from BASE           use a Mistral 5 pack or consolidated directory for tokenizer and geometry (alias --base)
+
 From an EXL3 checkpoint (--sections-from with --exl3)
   --exl3 DIR         an ExLlamaV3 EXL3 checkpoint of the model (config.json and the model-NNNNN-of-NNNNN shards). The
                      routed experts keep their trellis words and fp16 scale vectors (tools/convert/exl3_checkpoint.py).
@@ -685,6 +689,7 @@ def main():
                     help="with --sections-from and --checkpoint or --exl3: Q8_0 projections instead of Q6_K")
     ap.add_argument("--stream-shards", action="store_true",
                     help="with a DeepSeek-V4.1 --checkpoint: shards arrive in file order and are deleted once used")
+    ap.add_argument("--tokenizer-from", "--base", help="Mistral 5 EXL3 tokenizer and geometry from a pack or consolidated directory")
     ap.add_argument("--exl3", metavar="DIR",
                     help="an EXL3 checkpoint: with --sections-from, the language model is read from it")
     ap.add_argument("--chat-template", metavar="FILE",
@@ -718,6 +723,8 @@ def main():
     global _PART_CUT
     _PART_CUT = (a.out, int(a.max_part_gb * 1e9)) if a.out and not (a.into or a.dry_run or a.verify) else None
     ModelWriter.section_limit = int(a.max_part_gb * 1e9)
+    if a.tokenizer_from and not a.exl3:
+        ap.error("--tokenizer-from requires --exl3")
     if a.no_checkpoint_mtp:
         if not a.checkpoint or a.sections_from or a.requant_dense_q6k or a.drafter or a.dflash2 or a.splice or a.into:
             ap.error("--no-checkpoint-mtp needs a standalone Qwen4 MoE --checkpoint")
@@ -840,6 +847,12 @@ def main():
         requant_dense(a)
         return
     if a.exl3:
+        if a.tokenizer_from or (not a.sections_from and (Path(a.exl3) / "config.json").is_file()):
+            if not a.out or a.sections_from or a.checkpoint or a.gguf or a.dense_q8_0 or a.chat_template or a.ngram_from_base or a.dry_run:
+                ap.error("Mistral 5 --exl3 requires --out and accepts --tokenizer-from or --base")
+            import checkpoint_mistral5 as M5
+            M5.build(a, Job, fingerprint, die)
+            return
         if not a.sections_from or a.checkpoint or a.gguf or a.mmproj or a.mtp_source or a.mtp_dense or a.draft_vocab \
                 or a.compat_bf16 or a.no_vision or a.stream_shards or a.drafter or a.head or a.dry_run or a.dflash2 \
                 or a.nvfp4 or a.hf_dir:

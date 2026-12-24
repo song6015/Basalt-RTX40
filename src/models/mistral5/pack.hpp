@@ -21,9 +21,11 @@ struct Block {
     int layer = 0;
     Kind kind = Kind::Gdp;
     int moe = -1;   ///< the MoE layer's index among the experts' layers (-1: none)
+    int logical_block = -1; ///< mixer and its following FFN share this residual block
 };
 
 struct Geometry {
+    bool exl3 = false;   ///< at least one active layer needs trellis scratch
     std::string pattern;
     std::vector<Block> blocks;
     int n_embd = 0, n_ff = 0, n_vocab = 0;
@@ -70,6 +72,14 @@ struct TensorRef {
 struct ExpertLayer {
     int gu_type = 0, d_type = 0;
     uint64_t offset = 0, blob_bytes = 0;   ///< offset inside the experts section
+    /// v8 mixed-rate layers. Offsets are relative to `offset` and blobs are packed without gaps.
+    std::vector<int> expert_gu_type, expert_up_type, expert_d_type;
+    std::vector<uint64_t> expert_off, expert_bytes;
+
+    bool has_per_expert() const { return !expert_bytes.empty(); }
+    int gu_type_of(int e) const { return has_per_expert() ? expert_gu_type[(size_t) e] : gu_type; }
+    int d_type_of(int e) const { return has_per_expert() ? expert_d_type[(size_t) e] : d_type; }
+    uint64_t blob_size(int e) const { return has_per_expert() ? expert_bytes[(size_t) e] : blob_bytes; }
 };
 
 struct Pack {
@@ -87,6 +97,8 @@ struct Pack {
 
 /// The blocks of a layer pattern (M, *, - and E letters); false with `err` on a letter or order this engine does not run.
 bool parse_pattern(const std::string& pattern, std::vector<Block>& blocks, int& n_moe, std::string& err);
+
+bool parse_experts(const std::string& layout, Pack& p, std::string& err);
 
 /// Opens the pack and fills `p`. False with `err` when it is not a Mistral 5 pack, is malformed or has a layout this engine
 /// does not run.

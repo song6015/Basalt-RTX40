@@ -612,6 +612,7 @@ void ExpertPool::native_gu_range(int e, int r0, int r1) {
     }
     if (exl3_supported(jf.gu_type) || stq_pair_supported(jf.gu_type)) {
         const Exl3Isa isa = exl3_isa();
+        const bool gateless = jf.relu2_cap > 0.f && exl3_supported(jf.gu_type);
         Exl3PoolBuf& eb = *exl3_buf_[(size_t) e];
         const Exl3Act* ga[MAXT];
         const Exl3Act* ua[MAXT];
@@ -629,6 +630,8 @@ void ExpertPool::native_gu_range(int e, int r0, int r1) {
             const NativeFmt& jfx = jx.fmt ? *jx.fmt : *nfmt_;
             const bool is_stq = stq_pair_supported(jfx.gu_type);
             if (!is_stq && !exl3_supported(jfx.gu_type)) return false;
+            const bool gl = !is_stq && jfx.relu2_cap > 0.f;
+            if (gl && is_up) return false;
             Exl3PoolBuf& ebx = *exl3_buf_[(size_t) exp_idx];
             auto& st = is_up ? ebx.u_state[t] : ebx.g_state[t];
             if (st.load(std::memory_order_acquire) != 0) return false;
@@ -636,7 +639,7 @@ void ExpertPool::native_gu_range(int e, int r0, int r1) {
             if (!st.compare_exchange_strong(expect, 1, std::memory_order_acq_rel)) return false;
             const int nex = (int) jfx.n_embd, nfx = (int) jfx.n_ff;
             const uint8_t* vecx = jx.blob + jfx.bytes - jfx.tail;
-            const uint8_t* suh = is_up ? (vecx + 2 * (nex + nfx)) : vecx;
+            const uint8_t* suh = gl ? vecx : (is_up ? (vecx + 2 * (nex + nfx)) : vecx);
             const auto* const* xpx = (const float* const*) jx.nact;
             Exl3Act& dst = is_up ? ebx.u_act[t] : ebx.g_act[t];
             if (is_stq) stq_prep(isa, xpx[t], suh, nex, dst);
@@ -648,13 +651,13 @@ void ExpertPool::native_gu_range(int e, int r0, int r1) {
         // preps, help prep subsequent experts in this batch so later experts incur zero prep spin-wait.
         for (int t = 0; t < j.nt; ++t) {
             (void) prep_one(e, false, t);
-            (void) prep_one(e, true, t);
+            if (!gateless) (void) prep_one(e, true, t);
         }
         int help_e = e + 1;
         for (int t = 0; t < j.nt; ++t) {
             YieldSpin spin(kYieldEvery);
             while (eb.g_state[t].load(std::memory_order_acquire) != 2 ||
-                   eb.u_state[t].load(std::memory_order_acquire) != 2) {
+                   (!gateless && eb.u_state[t].load(std::memory_order_acquire) != 2)) {
                 bool helped = false;
                 while (help_e < fused_n_ && !helped) {
                     const int hnt = (std::min)(mjobs_[help_e].nt, MAXT);
@@ -665,7 +668,9 @@ void ExpertPool::native_gu_range(int e, int r0, int r1) {
                 if (!helped) spin();
             }
         }
-        if (stq_pair_supported(jf.gu_type))
+        if (gateless)
+            exl3_rows(isa, jf.gu_type, j.blob, (int) jf.n_embd, ga, j.nt, gp, r0, r1);
+        else if (stq_pair_supported(jf.gu_type))
             stq_gu_rows_prepped(isa, jf, j.blob, ga, ua, j.nt, gp, up, r0, r1);
         else exl3_gu_rows_prepped(isa, jf, j.blob, ga, ua, j.nt, gp, up, r0, r1);
         return;
@@ -697,7 +702,12 @@ void ExpertPool::native_down_range(int e, int r0, int r1) {
         const Exl3PoolBuf& eb = *exl3_buf_[(size_t) e];
         const Exl3Act* da[MAXT];
         for (int t = 0; t < j.nt; ++t) da[t] = &eb.d_act[t];
-        if (stq_pair_supported(jf.d_type))
+        if (exl3_supported(jf.d_type) && jf.relu2_cap > 0.f) {
+            const int ne = (int) jf.n_embd, nf = (int) jf.n_ff;
+            const uint8_t* svh_d = j.blob + jf.bytes - jf.tail + 2 * ne + 4 * nf;
+            exl3_rows(isa, jf.d_type, j.blob + jf.down_off, nf, da, j.nt, j.out, r0, r1);
+            for (int t = 0; t < j.nt; ++t) exl3_finish(isa, j.out[t], svh_d, r0, r1);
+        } else if (stq_pair_supported(jf.d_type))
             stq_down_rows_prepped(isa, jf, j.blob, da, j.nt, j.out, r0, r1);
         else exl3_down_rows_prepped(isa, jf, j.blob, da, j.nt, j.out, r0, r1);
         return;
@@ -711,6 +721,24 @@ void ExpertPool::native_quantize(int e) {
     SplitBufMulti& sb = split_multi_[(size_t) e];
     const NativeFmt& jf = mjobs_[e].fmt ? *mjobs_[e].fmt : *nfmt_;
     if (jf.sparse_down) return;   // the sparse down rows read FP32 h directly
+    if (exl3_supported(jf.gu_type) && jf.relu2_cap > 0.f) {
+        const Exl3Isa isa = exl3_isa();
+        const int ne = (int) jf.n_embd, nf = (int) jf.n_ff;
+        const uint8_t* vec = mjobs_[e].blob + jf.bytes - jf.tail;
+        const uint8_t* svh_u = vec + 2 * ne;
+        const uint8_t* suh_d = svh_u + 2 * nf;
+        Exl3PoolBuf& eb = *exl3_buf_[(size_t) e];
+        for (int t = 0; t < mjobs_[e].nt; ++t) {
+            exl3_finish(isa, sb.ff[t], svh_u, 0, nf);
+            for (int r = 0; r < nf; ++r) {
+                const float u = sb.ff[t][r];
+                const float y = jf.relu2_cap * std::tanh(u / jf.relu2_cap);
+                sb.ff[t][r] = y > 0.f ? y * y : 0.f;
+            }
+            exl3_prep(isa, sb.ff[t], suh_d, nf, eb.d_act[t]);
+        }
+        return;
+    }
     if (exl3_supported(jf.gu_type) || stq_pair_supported(jf.gu_type)) {
         const Exl3Isa isa = exl3_isa();
         float* gp[MAXT];

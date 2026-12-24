@@ -79,7 +79,7 @@ struct Json {
 };
 
 /// Parses `text`.  False with `err` (and the position) on a syntax error.
-bool parse_json(const char* text, size_t n, Json& out, std::string& err);
+bool parse_json(const char* text, size_t n, Json& out, std::string& err, bool strict = false);
 
 class ModelFile {
 public:

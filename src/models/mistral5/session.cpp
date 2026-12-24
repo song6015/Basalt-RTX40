@@ -1,5 +1,6 @@
 // src/models/mistral5/session.cpp - a Mistral 5 session's buffers, the settling of a window's kept rows, make_session and
 // session_bytes.
+#include <stdexcept>
 #include "models/mistral5/session_internal.hpp"
 
 #include "basalt/core/alloc_granule.hpp"
@@ -7,6 +8,7 @@
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/mx_screen.hpp"
 #include "basalt/kernels/expert_plan.hpp"
+#include "basalt/kernels/exl3_kernels.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "models/mistral5/experts.hpp"
@@ -100,15 +102,25 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a, bool ba
     w.ids = (int32_t*) a((size_t) P * 4);
     w.exq = a(q8_bytes(R, g.n_latent));
     w.ex_ptr = (unsigned long long*) a((size_t) P * 8);
-    w.ex_start = (int32_t*) a((size_t) (P + 2) * 4);
+    w.ex_start = (int32_t*) a((size_t) std::max<int64_t>(P + 2, g.exl3 ? g.n_expert + 1 : 0) * 4);
     w.ex_ng = (int32_t*) a(4);
     w.ex_dst = (int32_t*) a((size_t) P * 4);
     w.ex_tok = (int32_t*) a((size_t) P * 4);
     {
         bk::NativeExpertLayout L = bk::native_expert_layout(39, 39, g.n_latent, g.n_ff_exp);
         bk::native_expert_gateless(L, g.clamp);
-        w.ex_scr = a(bk::native_expert_scratch_bytes(L, RW * g.n_used));   // a window's
+        const int cap = RW * g.n_used;
+        size_t bytes = bk::native_expert_scratch_bytes(L, cap);
+        if (g.exl3) {
+            w.ex_sort = a(bk::moe_sort_scratch(cap, g.n_expert));
+            bytes = std::max(bytes, bk::exl3_expert_gateless_scratch_bytes(cap, g.n_latent, g.n_ff_exp));
+        }
+        w.ex_scr = a(bytes);
     }
+    if (!chunk)
+        w.exl3_dense_scr = a(bk::exl3_dense_scratch_bytes(
+            wide, std::max<int64_t>({(int64_t) g.n_vocab, g.gdp.conv_cols() + g.gdp.out_cols(), g.n_ff}),
+            std::min<int>(R, 8), 4));
     w.ex_rows = share ? scratch : f(pairs);
     // a window's passes are its rows; a prompt slice's as many rows as 64 MiB of scores hold (up to 1,024)
     w.score_cap = std::max<int64_t>((int64_t) std::min(R, kRows) * context, chunk ? (int64_t) 1 << 24 : 0);
@@ -393,8 +405,22 @@ Session::~Session() {
 
 void* Session::alloc(size_t bytes, bool& ok) { return core::device_take(bufs_, bytes, ok); }
 
+void Session::set_control_vector(bool on) {
+    if (!edit_enabled_) return;
+    static const int32_t values[] = {0, 1};
+    if (cudaMemcpyAsync(edit_enabled_, &values[on || m_.flags().ablate_all], sizeof(int32_t),
+                        cudaMemcpyHostToDevice, stream_) != cudaSuccess)
+        throw std::runtime_error("mistral5: cannot switch residual edits");
+}
+
 bool Session::init(std::string& err) {
     stream_ = m_.stream();   // every session's: a slot's work never runs beside another's on the shared buffers
+    if (!m_.flags().ablate.empty()) {
+        bool ok = true;
+        edit_enabled_ = static_cast<int32_t*>(alloc(sizeof(int32_t), ok));
+        if (!ok) { err = "cannot allocate residual edit switch"; return false; }
+        set_control_vector(false);
+    }
     side_ = m_.side(), fork_ev_ = m_.fork_ev(), join_ev_ = m_.join_ev();
     for (cudaEvent_t& e : stage_ev_)
         if (cudaEventCreateWithFlags(&e, cudaEventDisableTiming) != cudaSuccess) {

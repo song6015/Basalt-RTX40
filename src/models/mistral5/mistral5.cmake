@@ -1,6 +1,6 @@
 # src/models/mistral5/mistral5.cmake - the Mistral 5 model: its kernels, its library and its tests.
 add_library(mistral5_kernels STATIC src/models/mistral5/kernels/ops.cu src/models/mistral5/kernels/moe_ring.cu src/models/mistral5/kernels/peer.cu
-  src/models/mistral5/kernels/sdsa.cu
+  src/models/mistral5/kernels/ablate.cu src/models/mistral5/kernels/sdsa.cu
   src/models/mistral5/kernels/streams.cu src/models/mistral5/kernels/vision.cu)
 target_include_directories(mistral5_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
   PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -9,7 +9,7 @@ set_target_properties(mistral5_kernels PROPERTIES CUDA_ARCHITECTURES ${BASALT_CU
 add_library(model_mistral5 STATIC src/models/mistral5/adapter.cpp src/models/mistral5/pack.cpp src/models/mistral5/model.cpp
   src/models/mistral5/prompt.cpp src/models/mistral5/experts.cpp src/models/mistral5/peer_direct.cpp src/models/mistral5/session.cpp src/models/mistral5/session_decode.cpp
   src/models/mistral5/session_forward.cpp src/models/mistral5/session_mtp.cpp src/models/mistral5/session_batch.cpp src/models/mistral5/session_state.cpp
-  src/models/mistral5/session_prompt.cpp src/models/mistral5/memory_plan.cpp
+  src/models/mistral5/ablate.cpp src/models/mistral5/session_prompt.cpp src/models/mistral5/memory_plan.cpp
   src/models/mistral5/vision.cpp)
 target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
   PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
@@ -17,6 +17,17 @@ target_link_libraries(model_mistral5 PUBLIC model tokenizer spec engine_session 
   kernels_cpu prefill_mxfp8 core vision_core cublas_library ${_gpu_runtime_target})
 
 if(BUILD_TESTING)
+  add_executable(mistral5_ablate_test tests/mistral5_ablate_test.cpp src/models/mistral5/ablate.cpp)
+  target_include_directories(mistral5_ablate_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(mistral5_ablate_test PRIVATE model_file kernels_cpu artifact warnings)
+  basalt_cpu_test(NAME mistral5_ablate_test COMMAND mistral5_ablate_test)
+  add_executable(mistral5_ablate_gpu_parity tests/kernels/mistral5_ablate_gpu_parity.cu)
+  target_link_libraries(mistral5_ablate_gpu_parity PRIVATE mistral5_kernels ${_gpu_runtime_target})
+  basalt_gpu_test(NAME mistral5_ablate_gpu_parity COMMAND mistral5_ablate_gpu_parity)
+  add_executable(mistral5_pack_test src/models/mistral5/pack_test.cpp src/models/mistral5/pack.cpp)
+  target_include_directories(mistral5_pack_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(mistral5_pack_test PRIVATE model_file kernels_cpu artifact warnings)
+  basalt_cpu_test(NAME mistral5_pack_test COMMAND mistral5_pack_test)
   add_executable(mistral5_kernels_parity src/models/mistral5/kernels/kernels_parity.cpp)
   set_target_properties(mistral5_kernels_parity PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})
   target_include_directories(mistral5_kernels_parity PRIVATE ${_gpu_include_directories})

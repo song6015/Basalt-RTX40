@@ -641,6 +641,19 @@ bool Runtime::batch_round() {
         if (prefix_cap < batch_cap)
             limit_turn_groups(groups, rows, prefix_cap, [&](size_t i) -> const BSlot& { return bs[(size_t) act[i]]; });
     }
+    // A Mistral window reads the leading session's device switch for every row.
+    if (!o.ablate.empty() && n_act > 1) {
+        const size_t count = groups.size();
+        for (size_t j = 0; j < count; ++j) {
+            auto& group = groups[j];
+            const auto mid = std::stable_partition(group.begin(), group.end(),
+                [&](size_t i) { return !bs[(size_t) act[i]].cvec; });
+            if (mid == group.begin() || mid == group.end()) continue;
+            std::vector<size_t> edited(mid, group.end());
+            group.erase(mid, group.end());
+            groups.push_back(std::move(edited));
+        }
+    }
     // each group's rows down to a count whose graphs the model captured ahead: the longest decoding windows give up their
     // last draft rows first (a slot keeps its row; a slot reading its prompt is not trimmed)
     for (const std::vector<size_t>& group : groups) {

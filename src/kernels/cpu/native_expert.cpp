@@ -318,6 +318,7 @@ bool native_fmt(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, NativeFmt
 
 void native_fmt_gateless(NativeFmt& f, float cap) {
     f.relu2_cap = cap;
+    if (exl3_supported(f.gu_type)) f.tail = exl3_gateless_vec_bytes(f.n_embd, f.n_ff);
     f.up_off = 0;
     f.down_off = f.up_row * (size_t) f.n_ff;
     f.bytes = f.down_off + f.d_row * (size_t) f.n_embd + f.tail;

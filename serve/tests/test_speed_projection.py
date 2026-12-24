@@ -69,5 +69,47 @@ class Http(unittest.TestCase):
                 self.assertNotIn("cvec=", self.sent(**extra))
 
 
+class AblationHttp(unittest.TestCase):
+    """The sidecar aliases and JSON switches share one engine and select cvec per request."""
+
+    def setUp(self):
+        tok = ByteTokenizer()
+        self.engine = MockEngine(tok, "ok", max_context=4096)
+        self.engine.spawn = ("basalt", ["--ablate", "/tmp/edit.safetensors", "--ablate-mode", "request"], None, None, None)
+        self.httpd = serve(Service(self.engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja")), port=0)
+        self.base = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+
+    def tearDown(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+
+    def sent(self, model="basalt", **extra) -> str:
+        self.engine.requests.clear()
+        body = {"model": model, "max_tokens": 4, "temperature": 0,
+                "messages": [{"role": "user", "content": "hi"}], **extra}
+        req = urllib.request.Request(self.base + "/v1/chat/completions", data=json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            self.assertEqual(r.status, 200)
+        return ProcessEngine.sampling_keys(self.engine.requests[0][1])
+
+    def test_alias_and_json_switch(self):
+        self.assertIn(" cvec=0", self.sent())
+        self.assertIn(" cvec=1", self.sent("basalt-ablit"))
+        self.assertIn(" cvec=1", self.sent(ablate=True))
+        self.assertIn(" cvec=1", self.sent(crucible_ablate=True))
+
+        self.assertIn(" cvec=1", self.sent(experimental_speed_projection=True))
+        self.engine.spawn[1][-1] = "all"
+        self.assertIn(" cvec=1", self.sent(ablate=False))
+
+    def test_model_list_advertises_aliases(self):
+        with urllib.request.urlopen(self.base + "/v1/models", timeout=30) as response:
+            body = json.load(response)
+        self.assertEqual({row["id"] for row in body["data"]},
+                         {"basalt", "basalt-ablit", "basalt-abliterated"})
+        self.assertIn(" cvec=1", self.sent("basalt-abliterated"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -127,6 +127,7 @@ struct JsonParser {
     const char* end;
     const char* begin;
     std::string err;
+    bool strict;
 
     bool fail(const char* what) {
         if (err.empty()) err = std::string(what) + " at byte " + std::to_string((size_t) (p - begin));
@@ -162,6 +163,7 @@ struct JsonParser {
         out.clear();
         while (p < end) {
             const char c = *p++;
+            if (strict && (unsigned char) c < 32) return fail("unescaped control character");
             if (c == '"') return true;
             if (c != '\\') { out += c; continue; }
             if (p >= end) break;
@@ -199,6 +201,7 @@ struct JsonParser {
         if (p < end && *p == '-') { neg = true; ++p; }
         const char* digits = p;
         while (p < end && *p >= '0' && *p <= '9') ++p;
+        if (strict && p - digits > 1 && *digits == '0') return fail("leading zero");
         if (p == digits) return fail("bad number");
         bool is_float = false;
         if (p < end && *p == '.') { is_float = true; ++p; while (p < end && *p >= '0' && *p <= '9') ++p; }
@@ -254,6 +257,7 @@ struct JsonParser {
                 ++p;
                 Json child;
                 if (!value(child, depth + 1)) return false;
+                if (strict && v.members.count(key)) return fail("duplicate key");
                 v.members[std::move(key)] = std::move(child);
                 ws();
                 if (p < end && *p == ',') { ++p; continue; }
@@ -288,8 +292,8 @@ struct JsonParser {
 
 }  // namespace
 
-bool parse_json(const char* text, size_t n, Json& out, std::string& err) {
-    JsonParser ps{text, text + n, text, {}};
+bool parse_json(const char* text, size_t n, Json& out, std::string& err, bool strict) {
+    JsonParser ps{text, text + n, text, {}, strict};
     out = Json{};
     if (!ps.value(out, 0)) { err = "json: " + ps.err; return false; }
     ps.ws();

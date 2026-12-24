@@ -293,6 +293,8 @@ A split or a peer's prompt stage keeps it on every card: each stage applies the 
 | Setting | Where | Type, values | Default | What it does |
 | --- | --- | --- | --- | --- |
 | `control-vector` | entry or engine | file | off | Flash-Next only. A vector at scale 1. |
+| `ablate` | entry or engine | file | off | Mistral 5 Nano. Apply FP32 orthonormal B and strength s pairs to residual writers, independent of expert format. |
+| `ablate-mode` | entry or engine | `request`, `all` | `request` with `--serve`, otherwise `all` | With `--ablate`, request mode defaults to stock. Select the -ablit or -abliterated HTTP model or send ablate=true. All mode forces edits. |
 | `control-vector-scaled` | entry or engine | `FILE:SCALE[,...]` | off | Flash-Next only. Vectors with their scales. |
 | `control-vector-layer-range` | entry or engine | `A B` | 1 to last layer | Flash-Next only. Layers it applies to, inclusive. |
 | `cvec-mode` | entry or engine | `add`, `project` | `add` | Flash-Next only. `add`: h += s v. `project`: h -= s (h.v) v. |
