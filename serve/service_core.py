@@ -322,6 +322,14 @@ class ServiceCore:
             return None
         return flag_value(spawn[1], "--ablate-mode") or "request"
 
+    def ablation_optin(self, req: dict, requested) -> None:
+        """An ablation run forces the speed-projection path unless the request opted in itself."""
+        mode = self.ablation_mode()
+        if mode is None:
+            return
+        opt_in = any(req.get(k) is True for k in ("ablate", "crucible_ablate", "experimental_speed_projection"))
+        req["experimental_speed_projection"] = mode == "all" or requested in self.ablation_aliases() or opt_in
+
     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "basalt",
                  vision: Vision | None = None, sampling_defaults: dict | None = None,
                  fit_max_tokens: bool = False, grammar: bool = GRAMMAR_DEFAULT, grammar_engine: bool = True,

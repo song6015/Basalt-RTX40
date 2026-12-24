@@ -20,7 +20,7 @@ namespace basalt::kernels {
 
 /// Types 160 + 2 K (cpu::exl3_supported) at widths that are whole 128-value blocks.
 bool exl3_expert_supported(int gu_type, int d_type, int64_t n_embd, int64_t n_ff) noexcept;
-/// Gateless two-matrix EXL3 layout used by Mistral 5: [up | down | suh_u svh_u suh_d svh_d].
+/// Gateless two-matrix EXL3 layout: [up | down | suh_u svh_u suh_d svh_d].
 bool exl3_expert_gateless_supported(int gu_type, int d_type, int64_t n_in, int64_t n_out) noexcept;
 NativeExpertLayout exl3_expert_gateless_layout(int gu_type, int d_type, int64_t n_in, int64_t n_out);
 size_t exl3_expert_gateless_scratch_bytes(int64_t cap_entries, int64_t n_in, int64_t n_out);

@@ -202,7 +202,7 @@ void ensure_smem(int smem_bytes) {
 }
 
 // Quantize one 32-value block `v` held across 32 warp lanes into 4 bytes of E4M3 codes and 1 UE8M0 exponent.
-// Matches `tools/convert/checkpoint_mistral5.py:mxfp8_scaled(..., scales=None)` bit-for-bit.
+// Matches the EXL3 checkpoint converter's `mxfp8_scaled(..., scales=None)` bit-for-bit.
 __device__ __forceinline__ void quantize_mx32_warp(float v, uint8_t& exp_u8, uint8_t& code_u8) {
     float amax = fabsf(v);
 #pragma unroll

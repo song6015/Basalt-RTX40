@@ -781,9 +781,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return
                 requested = req.get("model")
                 # llama.cpp's tokenizer and template routes name no model: the shown one's tokenizer, as /props describes it
-                raw_model_optional = requested is None and path in (
-                    "/tokenize", "/detokenize", "/apply-template", "/v1/completions", "/api/v1/generate",
-                    "/api/extra/generate/stream", "/api/extra/tokencount")
+                raw_model_optional = requested is None and path in ("/tokenize", "/detokenize", "/apply-template",
+                    "/v1/completions", "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount")
                 router.await_model(requested)                # a model still being registered is waited for, bounded
                 self.svc = router.shown() if raw_model_optional else router.service_for(requested)
                 if self.svc is None and not router.multi and isinstance(requested, str) and requested.strip():
@@ -794,10 +793,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self.svc is None:
                     self._unknown_model(path, requested)
                     return
-                mode = self.svc.ablation_mode()
-                if mode is not None:
-                    opt_in = any(req.get(k) is True for k in ("ablate", "crucible_ablate", "experimental_speed_projection"))
-                    req["experimental_speed_projection"] = mode == "all" or requested in self.svc.ablation_aliases() or opt_in
+                self.svc.ablation_optin(req, requested)
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
                     self.svc.monitor.begin(path, req)
                 self.svc.request_ctx.path = path

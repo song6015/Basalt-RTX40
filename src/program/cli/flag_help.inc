@@ -182,7 +182,7 @@
 "                       allocated at start and never trimmed. A start whose floor does not fit is refused with\n"
 "                       the largest N that does. --max-context still caps each conversation.\n"
 "  --mtp-max-t M        cap the MTP's windows at M tokens (0 = --spec; longer ones come from suffixes)\n"
-"  --ablate FILE        Mistral 5 Nano residual edits from a safetensors sidecar\n"
+"  --ablate FILE        Residual edits from a safetensors sidecar (gateless EXL3 packs)\n"
 "  --ablate-mode request|all  with --ablate: request (default with --serve, opt in with cvec=1) or all (default for generation)\n"
 "  --control-vector-scaled FILE:SCALE[,...]  a control vector GGUF on the residual stream (llama.cpp's\n"
 "                       format; --control-vector FILE = scale 1).  --serve: requests switch it (cvec=0|1)\n"

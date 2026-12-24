@@ -117,9 +117,8 @@ From Meta's Muse Glimmer 1.5 NVFP4 release (no --sections-from; tools/convert/ch
                      tensors: its NVFP4 projections as NVFP4_PLANES, the rest BF16, every byte as released. --verify
                      takes the same --drafter DIR and compares every drafter tensor byte for byte
 
-From Mistral 5 Nano EXL3 (text and optional MTP)
-  --exl3 DIR --out MODEL.basalt   keep mul1 routed experts, including per-expert rates, and encode dense projections as MXFP8
-  --tokenizer-from BASE           use a Mistral 5 pack or consolidated directory for tokenizer and geometry (alias --base)
+From Mistral 5 Nano EXL3 (text and optional MTP):  --exl3 DIR --out MODEL.basalt keeps mul1 routed experts, per-expert
+  rates, dense projections as MXFP8; --tokenizer-from BASE gives tokenizer and geometry from a Mistral 5 pack (alias --base)
 
 From an EXL3 checkpoint (--sections-from with --exl3)
   --exl3 DIR         an ExLlamaV3 EXL3 checkpoint of the model (config.json and the model-NNNNN-of-NNNNN shards). The
@@ -993,17 +992,8 @@ _PART_CUT: tuple[str, int] | None = None
 
 def cut_into_parts() -> list[str]:
     """After a conversion: a pack over --max-part-gb is cut where it lies into NAME-01.basalt, NAME-02.basalt, ..."""
-    if _PART_CUT is None or not Path(_PART_CUT[0]).is_file() or Path(_PART_CUT[0]).stat().st_size <= _PART_CUT[1]:
-        return []
-    import model_file as M
-    try:
-        files = M.split_in_place(_PART_CUT[0], _PART_CUT[1])
-        M.ModelFile(files[0])
-    except (ValueError, OSError) as e:
-        die(f"{_PART_CUT[0]}: {e}")
-    for f in files:
-        print(f"part {f}  {Path(f).stat().st_size} bytes")
-    return files
+    from convert_parts import cut_parts
+    return cut_parts(_PART_CUT, die)
 
 if __name__ == "__main__":
     main()

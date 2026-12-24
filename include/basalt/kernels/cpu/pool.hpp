@@ -19,6 +19,7 @@
 // with its last job, so a worker descheduled between claims holds up nobody.
 #pragma once
 
+#include "basalt/kernels/cpu/exl3_cpu.hpp"
 #include "basalt/kernels/cpu/expert.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/platform/cpu.hpp"
@@ -347,7 +348,13 @@ private:
     double pend_gu_share_ = 0;
     std::chrono::steady_clock::time_point pend_t0_{};
     std::vector<SplitBufMulti> split_multi_;
-    struct Exl3PoolBuf;
+    struct Exl3PoolBuf {
+        Exl3Act g_act[MAXT];
+        Exl3Act u_act[MAXT];
+        Exl3Act d_act[MAXT];
+        std::atomic<uint8_t> g_state[MAXT];   // 0 = idle, 1 = prepping, 2 = ready
+        std::atomic<uint8_t> u_state[MAXT];
+    };
     std::vector<std::unique_ptr<Exl3PoolBuf>> exl3_buf_;   ///< lazy once-per-expert prepped Exl3Act cache (empty for non-EXL3/STQ)
     PoolAffinity affinity_ = PoolAffinity::All;
     CpuTopology topo_;

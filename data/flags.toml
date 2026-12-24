@@ -271,7 +271,7 @@ mtp-max-t.flag = {value = "M", type = "int", min = 0, default = 0, models = ["qw
 mtp-max-t.help = "cap the MTP's windows at M tokens (0 = --spec; longer ones come from suffixes)"
 mtp-max-t.doc = {type = "integer", default = "0 (= `spec`)", text = "Flash-Next only. Caps the MTP's own windows."}
 ablate.flag = {value = "FILE", type = "string", models = ["mistral5"]}
-ablate.help = "Mistral 5 Nano residual edits from a safetensors sidecar"
+ablate.help = "Residual edits from a safetensors sidecar (gateless EXL3 packs)"
 ablate.doc = {type = "file", default = "off", text = "Mistral 5 Nano. Apply FP32 orthonormal B and strength s pairs to residual writers, independent of expert format."}
 ablate-mode.flag = {value = "request|all", type = "choice", choices = ["request", "all"], error = "--ablate-mode: request or all, got '{value}'", models = ["mistral5"]}
 ablate-mode.help = "with --ablate: request (default with --serve, opt in with cvec=1) or all (default for generation)"
