@@ -3,13 +3,19 @@ import json
 import subprocess
 import sys
 
+import unittest
+
 import numpy as np
-import pytest
+
+try:
+    import pytest
+except ImportError:  # convert_tests discovers these with unittest in an environment without the pytest test group
+    raise unittest.SkipTest("pytest-only module; the lint job's pytest run covers it")
 
 import test_checkpoint_mistral5 as fixture
 import exl3 as X
 import mistral5_exl3 as A
-from checkpoint_mistral5 import Geometry, Plan, mxfp8_scaled
+from checkpoint_mistral5 import Geometry, Plan
 from model_file import ModelFile
 
 
@@ -74,9 +80,15 @@ def test_pack(tmp_path, uniform, mx):
     data = pack.read("experts")
     meta = json.loads(pack.read("meta"))
     assert meta["exl3_codebook"] == "mul1" and sum(meta["expert_rate_counts"].values()) == 15
-    assert meta["gguf_kv"]["mistral5.nextn_depth"] == 3
+    # The EXL3 adapter forces the 5-draft MTP geometry ({"n_layers": 1, "depth": 5}) whenever MTP tensors are present.
+    assert meta["gguf_kv"]["mistral5.nextn_depth"] == 5
     proj = meta["tensors"]["mtp.eh_proj"]
-    assert pack.read("gguf")[proj["offset"]:proj["offset"]+proj["bytes"]] == mxfp8_scaled(X.weight(*matrices["mtp.fc"]).T, None)
+    # Since the native-EXL3-dense change, qualifying matrices ship as EXL3 dense slices (trellis strip | suh | svh)
+    # that the runtime dequantizes on device, not as MXFP8 matrices.
+    assert proj["type"] == "EXL3_K6"
+    t, u, v = matrices["mtp.fc"]
+    want = np.ascontiguousarray(t.transpose(1, 0, 2)).tobytes() + u.tobytes() + v.tobytes()
+    assert pack.read("gguf")[proj["offset"]:proj["offset"]+proj["bytes"]] == want
     lines = iter(pack.read("experts.layout").decode().splitlines())
     assert next(lines) == (f"# experts v8: layer gu_type d_type offset slot_bytes up_type (n_expert 5, total {len(data)}; "
                            "blob [up | down | suh_u svh_u suh_d svh_d], gateless EXL3 mul1)")
